@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
+<meta name="theme-color" content="#1a1a2e">
+<title>Voice Translator</title>
+<link rel="manifest" href="manifest.json">
+<script>if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");</script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+  font-family:-apple-system,system-ui,Segoe UI,sans-serif;
+  background:#1a1a2e;color:#eee;
+  min-height:100dvh;display:flex;flex-direction:column;
+  align-items:center;padding:16px;
+}
+.container{max-width:480px;width:100%;flex:1;display:flex;flex-direction:column}
+h1{text-align:center;font-size:1.3rem;padding:16px 0 8px;color:#7c6ff0}
+.sub{text-align:center;font-size:.8rem;color:#666;margin-bottom:16px}
+.lang-row{display:flex;gap:8px;margin-bottom:12px}
+.lang-btn{flex:1;padding:12px;border:2px solid #333;border-radius:12px;
+  background:#16213e;color:#888;font-size:1rem;cursor:pointer;
+  text-align:center;transition:.2s}
+.lang-btn.active{border-color:#2D9CDB;color:#fff;background:#1a3a5c;font-weight:700}
+.mic-area{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}
+.mic-btn{
+  width:80px;height:80px;border-radius:50%;border:none;
+  background:#2D9CDB;color:#fff;font-size:2.2rem;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  transition:.2s;box-shadow:0 4px 20px rgba(45,156,219,.3)}
+.mic-btn:active{transform:scale(.92)}
+.mic-btn.listening{background:#E74C3C;animation:pulse 1.2s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(231,76,60,.6)}100%{box-shadow:0 0 0 30px rgba(231,76,60,0)}}
+.status{font-size:.85rem;color:#888;min-height:1.4em}
+.card{
+  background:#16213e;border-radius:16px;padding:20px;
+  margin:8px 0;min-height:100px;
+  display:flex;flex-direction:column;gap:8px}
+.card .src{font-size:.95rem;color:#888}
+.card .trans{font-size:1.4rem;font-weight:700;color:#fff;word-break:break-word}
+.history-title{font-size:.85rem;color:#555;margin-top:12px;margin-bottom:4px}
+.history{flex:0 0 auto;max-height:160px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+.history-item{background:#16213e;border-radius:10px;padding:10px 14px;font-size:.8rem}
+.history-item .hsrc{color:#888}
+.history-item .htrans{color:#7c6ff0}
+.swap-btn{position:fixed;top:16px;right:16px;background:none;border:none;color:#7c6ff0;font-size:1.4rem;cursor:pointer}
+.theme-btn{position:fixed;top:16px;left:16px;background:none;border:none;color:#7c6ff0;font-size:1.3rem;cursor:pointer}
+@media(prefers-color-scheme:light){
+  body{background:#f5f5f5;color:#222}
+  .card,.history-item,.lang-btn{background:#fff;border-color:#ddd}
+  .lang-btn.active{background:#e3f2fd;border-color:#2D9CDB;color:#1565C0}
+  .sub{color:#999}
+}
+</style>
+</head>
+<body>
+<div style="display:flex;align-items:center;justify-content:center;gap:8px;width:100%;max-width:480px;padding:4px 0;font-size:.7rem;color:#555">
+  <span>📁 Open via: <code style="background:#333;padding:2px 8px;border-radius:4px;cursor:pointer" onclick="startServer()">python3 -m http.server 8000</code></span>
+  <span id="serverStatus"></span>
+</div>
+<div class="container">
+  <button class="theme-btn" onclick="toggleTheme()" title="Toggle theme">🌙</button>
+  <button class="swap-btn" onclick="swapLang()" title="Swap languages">⇄</button>
+  <h1>🎤 Voice Translator</h1>
+  <p class="sub">Arabic ↔ English — tap mic and speak</p>
+
+  <div class="lang-row">
+    <div class="lang-btn" id="btnAr" onclick="setLang('ar')">🇪🇬 Arabic</div>
+    <div class="lang-btn" id="btnEn" onclick="setLang('en')">🇺🇸 English</div>
+  </div>
+
+  <div class="mic-area">
+    <button class="mic-btn" id="micBtn" onclick="toggleMic()">🎤</button>
+    <div class="status" id="status">Tap the microphone to start</div>
+  </div>
+
+  <div class="card">
+    <div class="src" id="srcText">...</div>
+    <div class="trans" id="transText">Speak now</div>
+  </div>
+
+  <div class="history-title" id="histTitle" style="display:none">History</div>
+  <div class="history" id="history"></div>
+</div>
+
+<script>
+let srcLang = 'ar';
+let isListening = false;
+let recognition = null;
+let isLight = false;
+
+function setLang(code){
+  srcLang = code;
+  document.getElementById('btnAr').classList.toggle('active', code === 'ar');
+  document.getElementById('btnEn').classList.toggle('active', code === 'en');
+}
+function swapLang(){ setLang(srcLang === 'ar' ? 'en' : 'ar'); }
+
+function toggleTheme(){
+  isLight = !isLight;
+  const bg = isLight ? '#f5f5f5' : '#1a1a2e';
+  const fg = isLight ? '#222' : '#eee';
+  document.body.style.background = bg;
+  document.body.style.color = fg;
+  document.querySelectorAll('.card, .history-item, .lang-btn').forEach(el => {
+    el.style.background = isLight ? '#fff' : '#16213e';
+  });
+}
+
+// ── Speech Recognition ──
+function initRecognition(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR){ setStatus('Speech recognition not supported in this browser. Use Chrome on Android.'); return null; }
+  const r = new SR();
+  r.continuous = false;
+  r.interimResults = false;
+  r.lang = srcLang === 'ar' ? 'ar-SA' : 'en-US';
+  r.onresult = (e) => {
+    const text = e.results[0][0].transcript;
+    document.getElementById('srcText').textContent = text;
+    translateText(text);
+  };
+  r.onerror = (e) => {
+    setStatus('Error: ' + e.error);
+    stopMicVisual();
+  };
+  r.onend = () => { stopMicVisual(); };
+  return r;
+}
+
+function toggleMic(){
+  if(isListening){ stopListening(); return; }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR){ setStatus('Use Chrome on Android — speech recognition not supported'); return; }
+
+  recognition = initRecognition();
+  if(!recognition) return;
+  recognition.lang = srcLang === 'ar' ? 'ar-SA' : 'en-US';
+  try {
+    recognition.start();
+    isListening = true;
+    document.getElementById('micBtn').classList.add('listening');
+    document.getElementById('micBtn').textContent = '⏹';
+    setStatus('Listening...');
+    document.getElementById('srcText').textContent = '...';
+    document.getElementById('transText').textContent = '...';
+  } catch(e) {
+    setStatus('Error: ' + e.message);
+  }
+}
+
+function stopListening(){
+  if(recognition) { try{recognition.stop()}catch(e){} }
+  stopMicVisual();
+}
+
+function stopMicVisual(){
+  isListening = false;
+  document.getElementById('micBtn').classList.remove('listening');
+  document.getElementById('micBtn').textContent = '🎤';
+  if(document.getElementById('status').textContent === 'Listening...'){
+    setStatus('Tap mic to speak');
+  }
+}
+
+function setStatus(msg){
+  document.getElementById('status').textContent = msg;
+}
+
+// ── Translation (try multiple free APIs) ──
+async function translateText(text){
+  setStatus('Translating...');
+  const dest = srcLang === 'ar' ? 'en' : 'ar';
+  const langName = srcLang === 'ar' ? 'Arabic→English' : 'English→Arabic';
+  const el = document.getElementById('transText');
+  let translated = null;
+
+  // Try Google Translate (works when served via HTTP, not file://)
+  try {
+    const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=' +
+                srcLang + '&tl=' + dest + '&dt=t&q=' + encodeURIComponent(text);
+    const resp = await fetch(url);
+    const data = await resp.json();
+    translated = data[0].map(s => s[0]).join('');
+  } catch(e) { /* try next */ }
+
+  // Fallback: LibreTranslate (free, no key, CORS-friendly)
+  if(!translated){
+    try {
+      const resp = await fetch('https://libretranslate.com/translate', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({q:text, source:srcLang, target:dest})
+      });
+      const data = await resp.json();
+      translated = data.translatedText;
+    } catch(e2) { /* try next */ }
+  }
+
+  // Fallback: Lingva (alternative Google frontend)
+  if(!translated){
+    try {
+      const resp = await fetch('https://lingva.ml/api/v1/' + srcLang + '/' + dest + '/' + encodeURIComponent(text));
+      const data = await resp.json();
+      translated = data.translation;
+    } catch(e3) { /* all failed */ }
+  }
+
+  if(translated){
+    const flag = srcLang === 'ar' ? '🕌' : '🇺🇸';
+    document.getElementById('srcText').textContent = flag + ' ' + text;
+    el.textContent = translated;
+    addHistory(text, translated);
+    setStatus('✓ ' + langName);
+    speakText(translated, dest);
+  } else {
+    el.textContent = text;
+    setStatus('⚠️ Open via HTTP server for translation');
+    speakText(text, dest); // still speak the original
+  }
+}
+
+// ── Text-to-Speech ──
+function speakText(text, lang){
+  if(!window.speechSynthesis) return;
+  window.speechSynthesis.cancel();
+  const utter = new SpeechSynthesisUtterance(text);
+  utter.lang = lang === 'ar' ? 'ar-SA' : 'en-US';
+  utter.rate = 0.9;
+  utter.pitch = 1.0;
+  // Try to find a voice in the target language
+  const voices = window.speechSynthesis.getVoices();
+  const matching = voices.filter(v => v.lang.startsWith(lang));
+  if(matching.length) utter.voice = matching[0];
+  window.speechSynthesis.speak(utter);
+}
+
+// Pre-load voices
+window.speechSynthesis.getVoices();
+
+// ── History ──
+function addHistory(src, trans){
+  const hist = document.getElementById('history');
+  const title = document.getElementById('histTitle');
+  title.style.display = 'block';
+  const div = document.createElement('div');
+  div.className = 'history-item';
+  div.innerHTML = '<div class="hsrc">' + src + '</div><div class="htrans">' + trans + '</div>';
+  hist.insertBefore(div, hist.firstChild);
+  if(hist.children.length > 10) hist.removeChild(hist.lastChild);
+}
+</script>
+</body>
+</html>
